@@ -1,0 +1,342 @@
+
+import React, { useState, useEffect, useCallback } from 'react';
+import { AppMode, AspectRatio, Scene, StoryboardState, DirectState } from './types';
+import { ApiKeySelection } from './components/ApiKeySelection';
+import { architectStoryboardPrompts, generateImage } from './services/geminiService';
+
+const App: React.FC = () => {
+  const [mode, setMode] = useState<AppMode>(AppMode.STORYBOARD);
+  const [hasKey, setHasKey] = useState<boolean | null>(null);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  // Storyboard State
+  const [storyboard, setStoryboard] = useState<StoryboardState>({
+    story: '',
+    sceneCount: 3,
+    scenes: []
+  });
+
+  // Direct Generation State
+  const [direct, setDirect] = useState<DirectState>({
+    prompt: '',
+    aspectRatio: '16:9',
+    style: 'Cinematic Photorealistic'
+  });
+
+  useEffect(() => {
+    const checkKey = async () => {
+      if (window.aistudio) {
+        const keyExists = await window.aistudio.hasSelectedApiKey();
+        setHasKey(keyExists);
+      }
+    };
+    checkKey();
+  }, []);
+
+  const handleFileUpload = (e: React.ChangeEvent<HTMLInputElement>, type: 'character') => {
+    const file = e.target.files?.[0];
+    if (file) {
+      const reader = new FileReader();
+      reader.onloadend = () => {
+        const base64 = (reader.result as string).split(',')[1];
+        setStoryboard(prev => ({ ...prev, characterImageBase64: base64 }));
+      };
+      reader.readAsDataURL(file);
+    }
+  };
+
+  const startStoryboard = async () => {
+    if (!storyboard.story) return;
+    setLoading(true);
+    setError(null);
+    try {
+      const architectedScenes = await architectStoryboardPrompts(
+        storyboard.story,
+        storyboard.sceneCount,
+        storyboard.characterImageBase64
+      );
+
+      const newScenes: Scene[] = architectedScenes.map((s, idx) => ({
+        id: idx,
+        description: s.description || 'Scene',
+        visualPrompt: s.visualPrompt || '',
+        status: 'pending'
+      }));
+
+      setStoryboard(prev => ({ ...prev, scenes: newScenes }));
+      
+      // Sequential generation to avoid overwhelming API / rate limits
+      for (let i = 0; i < newScenes.length; i++) {
+        setStoryboard(prev => ({
+          ...prev,
+          scenes: prev.scenes.map((s, idx) => idx === i ? { ...s, status: 'generating' } : s)
+        }));
+
+        try {
+          const url = await generateImage(newScenes[i].visualPrompt, '16:9', '1K');
+          setStoryboard(prev => ({
+            ...prev,
+            scenes: prev.scenes.map((s, idx) => idx === i ? { ...s, imageUrl: url, status: 'completed' } : s)
+          }));
+        } catch (err: any) {
+            if (err.message.includes("Requested entity was not found")) {
+                setHasKey(false);
+                throw new Error("API Key session expired or invalid. Please re-select.");
+            }
+          setStoryboard(prev => ({
+            ...prev,
+            scenes: prev.scenes.map((s, idx) => idx === i ? { ...s, status: 'error' } : s)
+          }));
+        }
+      }
+    } catch (err: any) {
+      setError(err.message || "Failed to architect storyboard.");
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const startDirectGeneration = async () => {
+    if (!direct.prompt) return;
+    setLoading(true);
+    setError(null);
+    try {
+      const fullPrompt = `${direct.prompt}. Style: ${direct.style}. High resolution, detailed, photorealistic.`;
+      const url = await generateImage(fullPrompt, direct.aspectRatio, '1K');
+      setDirect(prev => ({ ...prev, imageUrl: url }));
+    } catch (err: any) {
+        if (err.message.includes("Requested entity was not found")) {
+            setHasKey(false);
+            setError("API Key session expired. Please re-select.");
+        } else {
+            setError(err.message || "Failed to generate image.");
+        }
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  if (hasKey === false) {
+    return <ApiKeySelection onKeySelected={() => setHasKey(true)} />;
+  }
+
+  return (
+    <div className="min-h-screen architect-gradient flex flex-col">
+      {/* Header */}
+      <header className="px-6 py-6 border-b border-white/5 flex items-center justify-between sticky top-0 bg-[#0a0a0a]/80 backdrop-blur-md z-40">
+        <div className="flex items-center gap-3">
+          <div className="w-10 h-10 bg-yellow-500 rounded-lg flex items-center justify-center font-bold text-black text-xl">
+            B
+          </div>
+          <h1 className="text-xl font-bold tracking-tight">
+            NANO BANANA <span className="text-yellow-500">PRO</span>
+          </h1>
+        </div>
+        
+        <div className="flex bg-[#1a1a1a] rounded-full p-1 border border-white/5">
+          <button 
+            onClick={() => setMode(AppMode.STORYBOARD)}
+            className={`px-4 py-2 rounded-full text-sm font-medium transition-all ${mode === AppMode.STORYBOARD ? 'bg-white text-black' : 'text-gray-400 hover:text-white'}`}
+          >
+            Storyboard
+          </button>
+          <button 
+            onClick={() => setMode(AppMode.DIRECT)}
+            className={`px-4 py-2 rounded-full text-sm font-medium transition-all ${mode === AppMode.DIRECT ? 'bg-white text-black' : 'text-gray-400 hover:text-white'}`}
+          >
+            Direct
+          </button>
+        </div>
+      </header>
+
+      <main className="flex-1 w-full max-w-7xl mx-auto p-6 space-y-8">
+        {error && (
+          <div className="bg-red-500/10 border border-red-500/20 text-red-500 p-4 rounded-xl flex items-center gap-3">
+            <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 8v4m0 4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
+            </svg>
+            <p className="text-sm">{error}</p>
+          </div>
+        )}
+
+        {mode === AppMode.STORYBOARD ? (
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-8">
+            {/* Storyboard Input Sidebar */}
+            <div className="lg:col-span-4 space-y-6">
+              <div className="bg-[#141414] border border-white/10 rounded-2xl p-6 space-y-6">
+                <div>
+                  <label className="block text-sm font-semibold text-gray-400 mb-2 uppercase tracking-wider">The Narrative</label>
+                  <textarea 
+                    value={storyboard.story}
+                    onChange={(e) => setStoryboard(prev => ({ ...prev, story: e.target.value }))}
+                    placeholder="Describe your story saga..."
+                    className="w-full h-40 bg-[#0a0a0a] border border-white/10 rounded-xl p-4 text-white focus:outline-none focus:ring-1 focus:ring-yellow-500 transition-all resize-none"
+                  />
+                </div>
+
+                <div className="grid grid-cols-2 gap-4">
+                  <div>
+                    <label className="block text-sm font-semibold text-gray-400 mb-2 uppercase tracking-wider">Scenes</label>
+                    <input 
+                      type="number" 
+                      min="1" max="10"
+                      value={storyboard.sceneCount}
+                      onChange={(e) => setStoryboard(prev => ({ ...prev, sceneCount: parseInt(e.target.value) || 1 }))}
+                      className="w-full bg-[#0a0a0a] border border-white/10 rounded-xl p-3 text-white focus:outline-none focus:ring-1 focus:ring-yellow-500"
+                    />
+                  </div>
+                  <div className="flex flex-col">
+                     <label className="block text-sm font-semibold text-gray-400 mb-2 uppercase tracking-wider">Character</label>
+                     <label className="cursor-pointer w-full bg-[#0a0a0a] border border-white/10 rounded-xl p-3 text-center text-xs text-gray-400 hover:bg-[#1a1a1a] border-dashed">
+                       {storyboard.characterImageBase64 ? "Image Loaded" : "Upload Ref"}
+                       <input type="file" className="hidden" accept="image/*" onChange={(e) => handleFileUpload(e, 'character')} />
+                     </label>
+                  </div>
+                </div>
+
+                <button 
+                  onClick={startStoryboard}
+                  disabled={loading || !storyboard.story}
+                  className="w-full py-4 bg-yellow-500 hover:bg-yellow-400 disabled:bg-white/10 disabled:text-gray-500 text-black font-bold rounded-xl transition-all flex items-center justify-center gap-2"
+                >
+                  {loading ? 'Architecting...' : 'Build Storyboard'}
+                </button>
+              </div>
+            </div>
+
+            {/* Storyboard Output */}
+            <div className="lg:col-span-8 space-y-6">
+              {storyboard.scenes.length === 0 ? (
+                <div className="h-full flex flex-col items-center justify-center text-gray-600 border-2 border-dashed border-white/5 rounded-2xl min-h-[400px]">
+                  <svg className="w-16 h-16 mb-4 opacity-20" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1} d="M4 16l4.586-4.586a2 2 0 012.828 0L16 16m-2-2l1.586-1.586a2 2 0 012.828 0L20 14m-6-6h.01M6 20h12a2 2 0 002-2V6a2 2 0 00-2-2H6a2 2 0 00-2 2v12a2 2 0 002 2z" />
+                  </svg>
+                  <p>Your scenes will materialize here.</p>
+                </div>
+              ) : (
+                <div className="space-y-8 pb-12">
+                  {storyboard.scenes.map((scene, idx) => (
+                    <div key={idx} className="bg-[#141414] border border-white/10 rounded-2xl overflow-hidden group">
+                      <div className="aspect-video relative bg-[#0a0a0a] flex items-center justify-center overflow-hidden">
+                        {scene.imageUrl ? (
+                          <img src={scene.imageUrl} alt={scene.description} className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-700" />
+                        ) : (
+                          <div className="text-center space-y-3">
+                            {scene.status === 'generating' ? (
+                              <div className="flex flex-col items-center">
+                                <div className="w-12 h-12 border-4 border-yellow-500 border-t-transparent rounded-full animate-spin mb-4" />
+                                <p className="text-sm font-medium animate-pulse">Rendering Scene {idx + 1}...</p>
+                              </div>
+                            ) : (
+                              <p className="text-sm text-gray-600">Pending Architect's command...</p>
+                            )}
+                          </div>
+                        )}
+                      </div>
+                      <div className="p-6 bg-[#1a1a1a]/50">
+                        <div className="flex items-center justify-between mb-4">
+                          <span className="text-xs font-bold text-yellow-500 uppercase">Scene {idx + 1}</span>
+                          <span className={`text-[10px] px-2 py-1 rounded-full border ${scene.status === 'completed' ? 'border-green-500/20 text-green-500 bg-green-500/10' : 'border-white/10 text-gray-500'}`}>
+                            {scene.status.toUpperCase()}
+                          </span>
+                        </div>
+                        <h3 className="text-lg font-semibold text-white mb-2">{scene.description}</h3>
+                        <p className="text-sm text-gray-400 line-clamp-2 italic">"{scene.visualPrompt}"</p>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          </div>
+        ) : (
+          /* Direct Generation Mode */
+          <div className="max-w-4xl mx-auto space-y-8">
+            <div className="bg-[#141414] border border-white/10 rounded-2xl p-8 space-y-8 shadow-xl">
+              <div className="space-y-6">
+                <div>
+                  <label className="block text-sm font-semibold text-gray-400 mb-2 uppercase tracking-wider">Vision Prompt</label>
+                  <textarea 
+                    value={direct.prompt}
+                    onChange={(e) => setDirect(prev => ({ ...prev, prompt: e.target.value }))}
+                    placeholder="Enter a highly descriptive prompt..."
+                    className="w-full h-32 bg-[#0a0a0a] border border-white/10 rounded-xl p-4 text-white focus:outline-none focus:ring-1 focus:ring-yellow-500 transition-all resize-none text-lg"
+                  />
+                </div>
+
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+                  <div>
+                    <label className="block text-sm font-semibold text-gray-400 mb-3 uppercase tracking-wider">Aspect Ratio</label>
+                    <div className="grid grid-cols-5 gap-2">
+                      {(['1:1', '3:4', '4:3', '9:16', '16:9'] as AspectRatio[]).map((ratio) => (
+                        <button
+                          key={ratio}
+                          onClick={() => setDirect(prev => ({ ...prev, aspectRatio: ratio }))}
+                          className={`py-2 rounded-lg text-xs font-bold transition-all border ${direct.aspectRatio === ratio ? 'bg-white text-black border-white' : 'bg-[#0a0a0a] text-gray-400 border-white/5 hover:border-white/20'}`}
+                        >
+                          {ratio}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                  <div>
+                    <label className="block text-sm font-semibold text-gray-400 mb-3 uppercase tracking-wider">Artistic Style</label>
+                    <select 
+                      value={direct.style}
+                      onChange={(e) => setDirect(prev => ({ ...prev, style: e.target.value }))}
+                      className="w-full bg-[#0a0a0a] border border-white/10 rounded-xl p-3 text-white focus:outline-none"
+                    >
+                      <option>Cinematic Photorealistic</option>
+                      <option>Oil Painting</option>
+                      <option>Cyberpunk Neon</option>
+                      <option>Studio Ghibli Anime</option>
+                      <option>Minimalist Vector</option>
+                      <option>Hyper-realistic 3D Render</option>
+                    </select>
+                  </div>
+                </div>
+              </div>
+
+              <button 
+                onClick={startDirectGeneration}
+                disabled={loading || !direct.prompt}
+                className="w-full py-5 bg-yellow-500 hover:bg-yellow-400 disabled:bg-white/10 disabled:text-gray-500 text-black font-bold rounded-xl transition-all text-lg shadow-lg"
+              >
+                {loading ? 'Synthesizing...' : 'Generate Artifact'}
+              </button>
+            </div>
+
+            {direct.imageUrl && (
+              <div className="bg-[#141414] border border-white/10 rounded-2xl p-4 animate-in fade-in slide-in-from-bottom-4 duration-500">
+                <div className={`relative overflow-hidden rounded-xl bg-black ${direct.aspectRatio === '1:1' ? 'aspect-square' : direct.aspectRatio === '16:9' ? 'aspect-video' : 'aspect-auto'}`}>
+                  <img src={direct.imageUrl} alt="Generated Artifact" className="w-full h-full object-contain" />
+                  <a 
+                    href={direct.imageUrl} 
+                    download="nano-banana-pro.png"
+                    className="absolute bottom-4 right-4 p-3 bg-black/50 backdrop-blur-md rounded-full text-white hover:bg-white hover:text-black transition-all"
+                  >
+                    <svg className="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 16v1a2 2 0 002 2h12a2 2 0 002-2v-1m-4-4l-4 4m0 0l-4-4m4 4V4" />
+                    </svg>
+                  </a>
+                </div>
+              </div>
+            )}
+          </div>
+        )}
+      </main>
+
+      {/* Persistent Footer Stats */}
+      <footer className="px-6 py-4 border-t border-white/5 text-[10px] text-gray-600 flex justify-between items-center uppercase tracking-widest bg-[#0a0a0a]">
+        <div>Model: Nano Banana Pro (Gemini 3 Pro Image)</div>
+        <div className="flex gap-4">
+          <span>Resolution: 1K (Draft)</span>
+          <span>Latency: Low-Moderate</span>
+        </div>
+      </footer>
+    </div>
+  );
+};
+
+export default App;
